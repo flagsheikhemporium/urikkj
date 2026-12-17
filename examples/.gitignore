@@ -1,0 +1,5 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+# Secrets created for docker-compose.yml; never commit them.
+.env
+tws_password.txt
+mcp_auth_token.txt

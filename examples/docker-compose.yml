@@ -1,0 +1,133 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# IB Gateway (gnzsnz/ib-gateway-docker) plus ib-gateway-mcp, on a paper login.
+#
+# The gateway service is ib-gateway-docker's own image; its README documents every
+# gateway variable (2FA, trading mode, settings, VNC):
+# https://github.com/gnzsnz/ib-gateway-docker
+#
+# Put this file in a directory of its own:
+#   mkdir ib-gateway-mcp && cd ib-gateway-mcp
+#   curl -fsSLO https://raw.githubusercontent.com/aiordanescu/ib-gateway-mcp/main/examples/docker-compose.yml
+#
+# Run it on a host you do not share: the secrets are files on this host, and anyone
+# who can read them (or run docker) can trade through the gateway.
+#
+# 1. Create the secrets, readable only by their owner:
+#      umask 077
+#      printf 'TWS_USERID=...\n' > .env
+#      printf '%s' '<paper password>' > tws_password.txt
+#      openssl rand -hex 32 > mcp_auth_token.txt
+#    Compose mounts secret files with their owner and mode from this host, so on Linux
+#    give each one to the user its container runs as (Docker Desktop needs no chown):
+#      sudo chown 1000 tws_password.txt       # ib-gateway-docker's user (ibgateway)
+#      sudo chown 10001 mcp_auth_token.txt    # ib-gateway-mcp's user
+# 2. docker compose up -d
+#
+# MCP clients connect to http://127.0.0.1:8000/mcp with the header
+# "Authorization: Bearer <contents of mcp_auth_token.txt>". The port stays on loopback;
+# to reach it from another machine, put a TLS reverse proxy in front of it.
+#
+# The defaults are read-only twice over: the gateway's own Read-Only API setting is on
+# and the server runs the readonly profile. To place paper orders set READ_ONLY_API=no
+# and IBKR_MCP_PROFILE=trading in .env. If orders still fail with error 321, see
+# https://github.com/aiordanescu/ib-gateway-mcp#troubleshooting
+
+name: ib-gateway-mcp
+
+services:
+  # Docker creates a new named volume owned by root when the image has no such path, and
+  # the gateway runs as uid 1000: this one-shot service gives the settings volume to the
+  # gateway's user before it starts (a no-op on later starts).
+  tws-settings-init:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    user: "0:0"
+    entrypoint: ["chown", "1000:1000", "/home/ibgateway/tws_settings"]
+    volumes:
+      - tws_settings:/home/ibgateway/tws_settings
+    restart: "no"
+
+  ib-gateway:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    restart: always
+    depends_on:
+      tws-settings-init:
+        condition: service_completed_successfully
+    environment:
+      TWS_USERID: ${TWS_USERID:?set TWS_USERID in .env}
+      # From a file, so the password is not in the container's environment.
+      TWS_PASSWORD_FILE: /run/secrets/tws_password
+      TRADING_MODE: paper
+      READ_ONLY_API: ${READ_ONLY_API:-yes}
+      TWOFA_TIMEOUT_ACTION: ${TWOFA_TIMEOUT_ACTION:-exit}
+      # Keeps the gateway's settings across restarts, and puts its launcher.log where
+      # ib-gateway-mcp can read it. With TRADING_MODE=both the gateway appends _live and
+      # _paper to this path: see "Gateway login state" in ib-gateway-mcp's README.
+      TWS_SETTINGS_PATH: /home/ibgateway/tws_settings
+      TIME_ZONE: ${TIME_ZONE:-Etc/UTC}
+      TZ: ${TIME_ZONE:-Etc/UTC}
+    secrets:
+      - tws_password
+    volumes:
+      - tws_settings:/home/ibgateway/tws_settings
+    # No published ports: ib-gateway-mcp reaches the gateway on the compose network
+    # (4004 = paper). Publishing the raw API port (for example "127.0.0.1:4002:4004")
+    # lets any local process, an agent with shell access included, place orders directly
+    # and bypass every safety rail of ib-gateway-mcp. Add one only if you accept that.
+
+  ib-gateway-mcp:
+    # stable follows the latest release; pin a version (:0.2.0) to upgrade on your own
+    # schedule. To run a clone instead, replace image with build: <path to the clone>.
+    image: ghcr.io/aiordanescu/ib-gateway-mcp:stable
+    restart: unless-stopped
+    depends_on:
+      - ib-gateway
+    environment:
+      IB_HOST: ib-gateway
+      IB_PORT: "4004"
+      IB_CLIENT_ID: "80"
+      # The gateway's settings volume, mounted below: get_health reports the gateway's
+      # login phase (login_state) from its launcher.log.
+      IB_GATEWAY_SETTINGS_DIR: /gateway/tws_settings
+      IBKR_MCP_PROFILE: ${IBKR_MCP_PROFILE:-readonly}
+      IBKR_MCP_AUTH_TOKEN_FILE: /run/secrets/mcp_auth_token
+      # Every preview, order, cancel and FA change; an open circuit breaker is kept
+      # next to it (audit.breaker.json), so it survives a restart.
+      IBKR_MCP_AUDIT_LOG: /audit/audit.jsonl
+      # Order limits for the trading profile, for example:
+      # IBKR_MCP_MAX_QUANTITY: "100"
+      # IBKR_MCP_MAX_NOTIONAL: "10000"
+      # IBKR_MCP_ALLOWED_CURRENCIES: USD
+    secrets:
+      - mcp_auth_token
+    volumes:
+      - mcp_audit:/audit
+      # Read-only. The long syntax takes nocopy, and the target is not a path in this
+      # image, so nothing is copied from the image into the gateway's volume. The
+      # directory holds IP and MAC addresses, session ids and an encoded user
+      # identifier, among other things; the server reads only launcher*.log and
+      # returns the parsed state, never log text.
+      - type: volume
+        source: tws_settings
+        target: /gateway/tws_settings
+        read_only: true
+        volume:
+          nocopy: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  tws_settings:
+  mcp_audit:
+
+secrets:
+  tws_password:
+    file: ./tws_password.txt
+  mcp_auth_token:
+    file: ./mcp_auth_token.txt

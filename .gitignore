@@ -1,0 +1,26 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.env*
+
+# Secrets the README's commands create (examples/ has its own list)
+mcp_auth_token.txt
+tws_password.txt
+
+# Local assistant state (not part of the project)
+.claude/
+
+# Tooling caches and build output
+.venv
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
